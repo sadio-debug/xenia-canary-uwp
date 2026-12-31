@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <ranges>
 
 #include "xenia/kernel/kernel_state.h"
@@ -29,6 +30,7 @@
 #include "xenia/ui/imgui_host_notification.h"
 
 #include "third_party/crypto/TinySHA1.hpp"
+#include "../../../xenia-canary-uwp/title_update_identity.h"
 
 DEFINE_bool(apply_title_update, true, "Apply title updates.", "Kernel");
 DEFINE_bool(allow_incompatible_title_update, false,
@@ -714,7 +716,39 @@ X_RESULT KernelState::ApplyTitleUpdate(
     return X_STATUS_SUCCESS;
   }
 
-  auto patch_module = LoadTitleUpdate(&title_updates.front(), title_module);
+  // Several updates may be installed. Pick the one matching this disc's media
+  // ID, then the highest version, instead of whatever is listed first.
+  xex2_opt_execution_info* exec_info = nullptr;
+  title_module->GetOptHeader(XEX_HEADER_EXECUTION_INFO, &exec_info);
+  const uint32_t media_id =
+      exec_info ? static_cast<uint32_t>(exec_info->media_id) : 0;
+
+  const auto update_root = emulator_->content_root() / "0000000000000000" /
+                           fmt::format("{:08X}", title_module->title_id()) /
+                           "000B0000";
+
+  const xam::XCONTENT_DATA_INTERNAL* selected = &title_updates.front();
+  bool selected_matches = false;
+  uint32_t selected_version = 0;
+  for (const auto& update : title_updates) {
+    const auto identity = UWP::ReadTitleUpdateIdentity(
+        update_root / xe::to_path(update.file_name()));
+    if (!identity) {
+      continue;
+    }
+    const bool matches = identity->media_id == media_id;
+    XELOGI("Title update found: {} version {:08X} media {:08X}",
+           update.file_name(), identity->version, identity->media_id);
+    if ((matches && !selected_matches) ||
+        (matches == selected_matches && identity->version > selected_version)) {
+      selected = &update;
+      selected_matches = matches;
+      selected_version = identity->version;
+    }
+  }
+  XELOGI("Using title update: {}", selected->file_name());
+
+  auto patch_module = LoadTitleUpdate(selected, title_module);
   if (!patch_module) {
     return X_STATUS_SUCCESS;
   }
