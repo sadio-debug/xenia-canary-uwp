@@ -1,0 +1,40 @@
+name: Build UWP (Xbox)
+
+on:
+  push:
+    branches: [tufix]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe -OutFile vulkan-sdk.exe
+          Start-Process .\vulkan-sdk.exe -ArgumentList "--accept-licenses","--default-answer","--confirm-command","install" -NoNewWindow -Wait
+          $sdk = (Get-ChildItem C:\VulkanSDK -Directory | Select-Object -First 1).FullName
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+
+      - name: Build and sign
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DanP142" -CertStoreLocation Cert:\CurrentUser\My
+          Export-Certificate -Cert $cert -FilePath xenia-dev.cer
+          cmake --preset uwp "-DXENIA_UWP_SIGN_SHA1=$($cert.Thumbprint)"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build --preset uwp-release -- /m:3 /p:CL_MPCount=2
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xenia-netplay-uwp
+          if-no-files-found: error
+          path: |
+            xenia-dev.cer
+            build/uwp/**/*.appx
